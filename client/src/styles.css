@@ -581,3 +581,8 @@ textarea.input { resize: vertical; min-height: 44px; line-height: 1.5; }
 .or-divider { display: flex; align-items: center; gap: 12px; color: var(--text-dim); font-size: 13px; margin: 6px 0 2px; }
 .or-divider::before, .or-divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
 .verify-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-color: var(--accent-soft); }
+.storage-meter { display: flex; flex-direction: column; gap: 8px; }
+.storage-meter-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.storage-bar { height: 6px; border-radius: 99px; background: var(--surface-alt); overflow: hidden; border: 1px solid var(--border); }
+.storage-bar span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.storage-bar span.full { background: var(--danger); }

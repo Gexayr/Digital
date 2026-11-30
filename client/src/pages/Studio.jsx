@@ -19,6 +19,22 @@ const BADGES = ['', 'Featured', 'Trending', 'New', 'Sale'];
 const MAX_IMAGES = 6;
 const MAX_FILE_MB = 500;
 const CATEGORIES = ['Photography', 'Digital Art', 'UI Kits', 'Presets', 'Fonts', '3D Assets', 'Templates', 'Audio'];
+const fmtMB = (b) => `${(Math.round(b / 1048576 * 10) / 10).toString()} MB`;
+// Creator storage: all images + product files together (admins are not limited).
+function StorageMeter({ storage }) {
+  if (!storage) return null;
+  const pct = Math.min(100, Math.max(storage.bytes / storage.maxBytes, storage.files / storage.maxFiles) * 100);
+  return (
+    <div className="panel storage-meter">
+      <div className="storage-meter-head">
+        <strong>Storage</strong>
+        <span className="muted small">{fmtMB(storage.bytes)} of {fmtMB(storage.maxBytes)} · {storage.files} of {storage.maxFiles} files</span>
+      </div>
+      <div className="storage-bar" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin="0" aria-valuemax="100"><span style={{ width: pct + '%' }} className={pct >= 100 ? 'full' : ''} /></div>
+      <span className="muted small">Preview images and product files of all your products count together. Remove images or products to free space.</span>
+    </div>
+  );
+}
 const fmtBytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
 
 function CreatorProfile({ profile, onSaved, intro }) {
@@ -59,7 +75,7 @@ function StudioHome() {
         <h1 className="h1">Sell on Vellum</h1>
         <ol className="steps">
           <li><strong>Create your creator profile.</strong> Pick the name buyers will see.</li>
-          <li><strong>Add a product.</strong> Title, price, description, up to {MAX_IMAGES} preview images and the file buyers download (up to {MAX_FILE_MB} MB).</li>
+          <li><strong>Add a product.</strong> Title, price, description, up to {MAX_IMAGES} preview images and the file buyers download{data.storage ? ` (all your images and files together: up to ${fmtMB(data.storage.maxBytes)} and ${data.storage.maxFiles} files)` : ''}.</li>
           <li><strong>Submit for review.</strong> We check every product before it goes live, usually within a day.</li>
           <li><strong>Get paid.</strong> You keep {share}% of every sale.</li>
         </ol>
@@ -82,6 +98,8 @@ function StudioHome() {
         </div>
       </div>
       {editProfile && <CreatorProfile profile={data.profile} onSaved={() => { setEditProfile(false); setKey((k) => k + 1); }} />}
+
+      <StorageMeter storage={data.storage} />
 
       <div className="stat-tiles">
         <div className="panel stat-tile"><span className="muted small">Products</span><strong>{t.products}</strong><span className="muted small">{t.live} live</span></div>
@@ -156,7 +174,7 @@ function DetailsForm({ product, onSaved, admin }) {
   );
 }
 
-function ImagesPanel({ product, onChange }) {
+function ImagesPanel({ product, onChange, quota }) {
   const input = useRef(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -170,6 +188,9 @@ function ImagesPanel({ product, onChange }) {
     if (!list.length) { setErr(left ? 'Choose JPG, PNG or WebP images.' : `Up to ${MAX_IMAGES} images.`); return; }
     const big = list.find((f) => f.size > 15 * 1024 * 1024);
     if (big) { setErr(`${big.name} is larger than 15 MB.`); return; }
+    if (quota && quota.files + list.length > quota.maxFiles) {
+      setErr(`You can upload up to ${quota.maxFiles} files in total (images and product files together); ${Math.max(0, quota.maxFiles - quota.files)} left.`); return;
+    }
     const fd = new FormData();
     list.forEach((f) => fd.append('images', f));
     setBusy(true); setErr(''); setProgress(0);
@@ -185,7 +206,7 @@ function ImagesPanel({ product, onChange }) {
     <section className="panel stack">
       <div>
         <h2 className="h3">Preview images</h2>
-        <p className="muted small">The first image is the cover. Portrait 3:4 looks best (for example 1200 × 1600). JPG, PNG or WebP up to 15 MB each, up to {MAX_IMAGES} images.</p>
+        <p className="muted small">The first image is the cover. Portrait 3:4 looks best (for example 1200 × 1600). JPG, PNG or WebP up to 15 MB each, up to {MAX_IMAGES} images. They count towards your storage.</p>
       </div>
       {imgs.length > 0 && (
         <div className="img-grid">
@@ -224,7 +245,7 @@ function ImagesPanel({ product, onChange }) {
   );
 }
 
-function FilePanel({ product, onChange }) {
+function FilePanel({ product, onChange, quota }) {
   const input = useRef(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -232,6 +253,11 @@ function FilePanel({ product, onChange }) {
   const send = async (file) => {
     if (!file) return;
     if (file.size > MAX_FILE_MB * 1024 * 1024) { setErr(`The file is larger than ${MAX_FILE_MB} MB.`); return; }
+    if (quota) {
+      if (!product.file && quota.files >= quota.maxFiles) { setErr(`You can upload up to ${quota.maxFiles} files in total. Remove an image or product to free a slot.`); return; }
+      const left = quota.maxBytes - quota.bytes + (product.file?.size || 0);
+      if (file.size > left) { setErr(`This file doesn't fit: you have ${fmtMB(Math.max(0, left))} left of your ${fmtMB(quota.maxBytes)} storage.`); return; }
+    }
     const fd = new FormData();
     fd.append('file', file);
     setBusy(true); setErr(''); setProgress(0);
@@ -241,7 +267,7 @@ function FilePanel({ product, onChange }) {
     <section className="panel stack">
       <div>
         <h2 className="h3">File for buyers</h2>
-        <p className="muted small">What buyers download after paying. One file up to {MAX_FILE_MB} MB; for several files, pack them into a .zip.</p>
+        <p className="muted small">What buyers download after paying. One file; for several files, pack them into a .zip.{quota ? ` It counts towards your ${fmtMB(quota.maxBytes)} storage.` : ''}</p>
       </div>
       {product.file && (
         <div className="file-row">
@@ -334,8 +360,9 @@ function Editor() {
       <div className="editor">
         <div className="stack-lg">
           <DetailsForm product={product} onSaved={setProduct} admin={admin} />
-          {product && <ImagesPanel product={product} onChange={setProduct} />}
-          {product && <FilePanel product={product} onChange={setProduct} />}
+          {product && !admin && <StorageMeter storage={product.storage} />}
+          {product && <ImagesPanel product={product} onChange={setProduct} quota={admin ? null : product.storage} />}
+          {product && <FilePanel product={product} onChange={setProduct} quota={admin ? null : product.storage} />}
         </div>
         {product && <aside><StatusPanel product={product} onChange={setProduct} admin={admin} /></aside>}
       </div>

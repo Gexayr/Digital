@@ -1,3 +1,4 @@
+import './translate-guard.js';
 import React, { lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
@@ -14,10 +15,11 @@ import Checkout from './pages/Checkout.jsx';
 import { Downloads, OrderSuccess } from './pages/Orders.jsx';
 import { Categories, Creators, NotFound, Wishlist } from './pages/Misc.jsx';
 import { Loading } from './components/ui.jsx';
+import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 
 // Account, studio and admin screens load on demand.
 const page = (load, name) => {
-  const C = lazy(() => load().then((m) => ({ default: m[name] })));
+  const C = lazy(() => load().then((m) => { sessionStorage.removeItem('vl_reloaded'); return { default: m[name] }; }));
   return <Suspense fallback={<Loading />}><C /></Suspense>;
 };
 const acc = () => import('./pages/Account.jsx');
@@ -26,6 +28,7 @@ const admin = () => import('./pages/Admin.jsx');
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
+    <ErrorBoundary>
     <StoreProvider>
       <BrowserRouter>
         <Routes>
@@ -55,5 +58,6 @@ createRoot(document.getElementById('root')).render(
         </Routes>
       </BrowserRouter>
     </StoreProvider>
+    </ErrorBoundary>
   </React.StrictMode>,
 );

@@ -18,6 +18,9 @@ export const LICENSES = ['Personal', 'Standard', 'Commercial', 'Extended'];
 export const BADGES = ['Featured', 'Trending', 'New', 'Sale'];
 export const MAX_IMAGES = 6;
 export const MAX_FILE_MB = 500;
+// Storage quota per creator: all preview images + deliverables of their (non-archived) products together.
+export const USER_MAX_BYTES = (Number(process.env.USER_MAX_MB) || 50) * 1024 * 1024;
+export const USER_MAX_FILES = Number(process.env.USER_MAX_FILES) || 5;
 export const FILE_TYPES = [
   'zip', '7z', 'rar', 'tar', 'gz', 'pdf', 'epub',
   'otf', 'ttf', 'woff', 'woff2',
@@ -75,9 +78,9 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
     storage: multer.memoryStorage(),
     limits: { fileSize: 15 * 1024 * 1024, files: MAX_IMAGES, fields: 5 },
   }).array('images', MAX_IMAGES);
-  const fileUpload = multer({
+  const fileUpload = (maxBytes) => multer({
     storage: multer.diskStorage({ destination: tmpDir, filename: (_r, _f, cb) => cb(null, rand()) }),
-    limits: { fileSize: MAX_FILE_MB * 1024 * 1024, files: 1, fields: 5 },
+    limits: { fileSize: maxBytes, files: 1, fields: 5 },
     fileFilter: (_r, f, cb) => {
       const ext = path.extname(f.originalname || '').slice(1).toLowerCase();
       cb(FILE_TYPES.includes(ext) ? null : Object.assign(new Error(`Files of type .${ext || '?'} are not accepted. Pack them into a .zip.`), { status: 400 }), true);
@@ -86,7 +89,7 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
   // Turn multer errors into readable JSON.
   const run = (mw) => (req, res, next) => mw(req, res, (err) => {
     if (!err) return next();
-    const msg = err.code === 'LIMIT_FILE_SIZE' ? 'That file is too large.'
+    const msg = err.code === 'LIMIT_FILE_SIZE' ? (req.quotaMsg || 'That file is too large.')
       : err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE' ? `Upload up to ${MAX_IMAGES} images at a time.`
         : err.status === 400 ? err.message : 'Upload failed. Please try again.';
     res.status(400).json({ error: msg });
@@ -110,6 +113,7 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
     setFile: db.prepare('UPDATE products SET file_key = ?, file_name = ?, file_size = ?, size = ?, status = ? WHERE id = ?'),
     setStatus: db.prepare('UPDATE products SET status = ?, reject_reason = ? WHERE id = ?'),
     soldCount: db.prepare('SELECT COUNT(*) AS n FROM order_items WHERE product_id = ?'),
+    ownedFiles: db.prepare("SELECT images, img, file_size, file_key FROM products WHERE owner_id = ? AND status != 'archived'"),
     del: db.prepare('DELETE FROM products WHERE id = ?'),
   };
 
@@ -131,9 +135,30 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
   // A creator changing a live product sends it back to review; admins edit in place.
   const nextStatus = (req, row) => (!isAdmin(req) && row.status === 'published' ? 'pending' : row.status);
 
+  // ---- Storage quota ----
+  const imageBytes = (key) => {
+    if (!key.startsWith('u/')) return 0;
+    try { return statSync(path.join(uploadsDir, key.slice(2) + '.jpg')).size; } catch { return 0; }
+  };
+  function usage(userId) {
+    let bytes = 0, files = 0;
+    if (!userId) return { bytes, files };
+    for (const row of q.ownedFiles.all(userId)) {
+      for (const key of rowToProduct(row).images) if (key.startsWith('u/')) { files++; bytes += imageBytes(key); }
+      if (row.file_key) { files++; bytes += row.file_size || 0; }
+    }
+    return { bytes, files };
+  }
+  const storage = (userId) => ({ ...usage(userId), maxBytes: USER_MAX_BYTES, maxFiles: USER_MAX_FILES });
+  const mb = (b) => `${Math.round(b / 1048576 * 10) / 10} MB`;
+  const quotaFull = (u) => `You've used ${mb(u.bytes)} of your ${mb(USER_MAX_BYTES)} and ${u.files} of ${USER_MAX_FILES} files. Remove some images or products to free space.`;
+  // Quota applies to creators; admins editing any product are exempt.
+  const limited = (req, row) => !isAdmin(req) && row.owner_id === req.user.id;
+
   function detail(row) {
     const sold = q.soldCount.get(row.id).n;
     return {
+      storage: row.owner_id ? storage(row.owner_id) : null,
       ...rowToProduct(row),
       status: row.status,
       ownerId: row.owner_id,
@@ -149,6 +174,7 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
     }));
     const revenue = round2(products.reduce((s, p) => s + p.revenue, 0));
     res.json({
+      storage: isAdmin(req) ? null : storage(req.user.id),
       profile: { creatorName: req.user.creator_name || null, bio: req.user.bio || '', payout: req.user.payout || '' },
       share: SHARE,
       totals: { products: products.length, live: products.filter((p) => p.status === 'published').length, sold: products.reduce((s, p) => s + p.sold, 0), revenue, earnings: round2(revenue * SHARE) },
@@ -211,6 +237,10 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
     if (!files.length) return res.status(400).json({ error: 'Choose at least one image.' });
     const list = imagesOf(row);
     if (list.length + files.length > MAX_IMAGES) return res.status(400).json({ error: `A product can have up to ${MAX_IMAGES} images.` });
+    const quota = limited(req, row) ? usage(req.user.id) : null;
+    if (quota && quota.files + files.length > USER_MAX_FILES) {
+      return res.status(400).json({ error: `You can upload up to ${USER_MAX_FILES} files in total (images and product files together); you have ${quota.files}. Remove some to add new ones.`, code: 'quota' });
+    }
     const dir = path.join(uploadsDir, row.id);
     mkdirSync(dir, { recursive: true });
     const added = [];
@@ -230,6 +260,11 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
       added.forEach(removeUpload);
       return res.status(400).json({ error: 'One of the files is not an image we can read. Use JPG, PNG or WebP.' });
     }
+    // Size is counted after re-encoding (that is what is stored).
+    if (quota && quota.bytes + added.reduce((n, k) => n + imageBytes(k), 0) > USER_MAX_BYTES) {
+      added.forEach(removeUpload);
+      return res.status(400).json({ error: quotaFull(quota), code: 'quota' });
+    }
     saveImages(req, row, [...list, ...added]);
     res.json(detail(q.byId.get(row.id)));
   });
@@ -248,7 +283,23 @@ export function studioRoutes({ db, dataDir, filesDir, requireVerified = false })
   });
 
   // ---- Deliverable ----
-  r.post('/products/:id/file', own, run(fileUpload), (req, res) => {
+  // Caps the upload at what is left of the creator's quota (replacing a file frees the old one first).
+  const fileQuota = (req, res, next) => {
+    const row = q.byId.get(req.params.id);
+    let max = MAX_FILE_MB * 1024 * 1024;
+    if (limited(req, row)) {
+      const u = usage(req.user.id);
+      if (!row.file_key && u.files >= USER_MAX_FILES) {
+        return res.status(400).json({ error: `You can upload up to ${USER_MAX_FILES} files in total (images and product files together); you have ${u.files}. Remove some to add new ones.`, code: 'quota' });
+      }
+      const left = USER_MAX_BYTES - u.bytes + (row.file_size || 0);
+      if (left <= 0) return res.status(400).json({ error: quotaFull(u), code: 'quota' });
+      if (left < max) { max = left; req.quotaMsg = `This file doesn't fit: you have ${mb(left)} left of your ${mb(USER_MAX_BYTES)} storage.`; }
+    }
+    run(fileUpload(max))(req, res, next);
+  };
+
+  r.post('/products/:id/file', own, fileQuota, (req, res) => {
     const row = editable(req, res);
     if (!row) { if (req.file) rmSync(req.file.path, { force: true }); return; }
     if (!req.file) return res.status(400).json({ error: 'Choose a file to upload.' });

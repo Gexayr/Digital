@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { useStore } from '../store.jsx';
 import { Icon } from './ui.jsx';
 
@@ -48,6 +49,8 @@ function Nav() {
         <nav className="nav-links" aria-label="Main">
           {LINKS.map((l) => <NavLink key={l.to} to={l.to} end={l.end}>{l.label}</NavLink>)}
           {(orders.length > 0 || user) && <NavLink to="/downloads">Downloads</NavLink>}
+          <NavLink to="/studio">{user?.creatorName ? 'Studio' : 'Sell'}</NavLink>
+          {user?.role === 'admin' && <NavLink to="/admin">Admin</NavLink>}
         </nav>
         <div className="spacer" />
         <div className="nav-actions">
@@ -134,7 +137,7 @@ export default function Layout() {
   return (
     <div className="app">
       <Nav />
-      <main><Outlet /></main>
+      <main><ErrorBoundary resetKey={pathname}><Outlet /></ErrorBoundary></main>
       {!hideFooter && <Footer />}
       <Toast />
     </div>
